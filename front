@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { Brain, Play, Download, BarChart3, Sparkles, FileJson, AlertCircle, Globe, Users, Clock } from 'lucide-react';
+const apiKey = import.meta.env.VITE_ANTHROPIC_API_KEY;
 
 export default function CognitiveExperimentPlatform() {
   const [currentScreen, setCurrentScreen] = useState('welcome');
