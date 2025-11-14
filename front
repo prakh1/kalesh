@@ -1,0 +1,573 @@
+import { useState, useEffect } from 'react';
+import { Brain, Play, Download, BarChart3, Sparkles, FileJson, AlertCircle, Globe, Users, Clock } from 'lucide-react';
+
+export default function CognitiveExperimentPlatform() {
+  const [currentScreen, setCurrentScreen] = useState('welcome');
+  const [participantInfo, setParticipantInfo] = useState({ age: '', gender: '', location: '' });
+  const [userInput, setUserInput] = useState('');
+  const [generatedJSON, setGeneratedJSON] = useState(null);
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [error, setError] = useState('');
+  const [experimentData, setExperimentData] = useState([]);
+  const [currentTrial, setCurrentTrial] = useState(0);
+  const [trialData, setTrialData] = useState(null);
+  const [startTime, setStartTime] = useState(0);
+  const [showStimulus, setShowStimulus] = useState(false);
+  const [countdown, setCountdown] = useState(3);
+  const [analysis, setAnalysis] = useState(null);
+
+  const startToInput = () => {
+    if (!participantInfo.age || !participantInfo.gender) {
+      alert('Please fill in age and gender information');
+      return;
+    }
+    setCurrentScreen('input');
+  };
+
+  const generateExperimentJSON = async () => {
+    setIsGenerating(true);
+    setError('');
+    
+    try {
+      const response = await fetch("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: "claude-sonnet-4-20250514",
+          max_tokens: 1000,
+          messages: [{
+            role: "user",
+            content: Convert this to JSON for a Stroop test: "${userInput}". Return ONLY JSON: {"type":"stroop","trials":20,"words":["RED","BLUE","GREEN"],"colors":["red","blue","green"],"displayTime":800,"responseKeys":{"red":"R","blue":"B","green":"G"}}
+          }]
+        })
+      });
+
+      const data = await response.json();
+      const jsonText = data.content.find(b => b.type === 'text')?.text || '';
+      const cleanJson = jsonText.replace(/json\n?|\n?/g, '').trim();
+      const parsed = JSON.parse(cleanJson);
+      
+      setGeneratedJSON(parsed);
+      setCurrentScreen('generated');
+      setIsGenerating(false);
+    } catch (err) {
+      setError('Failed to generate. Try again.');
+      setIsGenerating(false);
+    }
+  };
+
+  const beginTrials = () => {
+    const trials = [];
+    const { words, colors, trials: n } = generatedJSON;
+    
+    for (let i = 0; i < n; i++) {
+      const word = words[Math.floor(Math.random() * words.length)];
+      const color = colors[Math.floor(Math.random() * colors.length)];
+      trials.push({
+        trialNumber: i + 1,
+        word,
+        color,
+        isCongruent: word.toLowerCase() === color.toLowerCase(),
+        correctKey: generatedJSON.responseKeys[color].toUpperCase(),
+        timestamp: new Date().toISOString()
+      });
+    }
+    
+    setExperimentData(trials);
+    setCurrentTrial(0);
+    setCurrentScreen('countdown');
+    
+    let count = 3;
+    const int = setInterval(() => {
+      count--;
+      setCountdown(count);
+      if (count === 0) {
+        clearInterval(int);
+        setCurrentScreen('experiment');
+        showNextTrial(0, trials);
+      }
+    }, 1000);
+  };
+
+  const showNextTrial = (idx, trials) => {
+    if (idx >= trials.length) {
+      finishExperiment();
+      return;
+    }
+
+    setTrialData(trials[idx]);
+    setShowStimulus(false);
+    
+    setTimeout(() => {
+      setShowStimulus(true);
+      setStartTime(performance.now());
+      
+      setTimeout(() => {
+        if (trials[idx].userResponse === undefined) {
+          trials[idx].userResponse = null;
+          trials[idx].reactionTime = generatedJSON.displayTime;
+          trials[idx].correct = false;
+          setCurrentTrial(idx + 1);
+          showNextTrial(idx + 1, trials);
+        }
+      }, generatedJSON.displayTime);
+    }, 500);
+  };
+
+  useEffect(() => {
+    if (currentScreen !== 'experiment' || !showStimulus) return;
+
+    const handleKeyPress = (e) => {
+      const key = e.key.toUpperCase();
+      const rt = Math.round(performance.now() - startTime);
+      
+      const trial = experimentData[currentTrial];
+      trial.userResponse = key;
+      trial.reactionTime = rt;
+      trial.correct = key === trial.correctKey;
+      
+      setExperimentData([...experimentData]);
+      setShowStimulus(false);
+      
+      setTimeout(() => {
+        setCurrentTrial(currentTrial + 1);
+        showNextTrial(currentTrial + 1, experimentData);
+      }, 200);
+    };
+
+    window.addEventListener('keypress', handleKeyPress);
+    return () => window.removeEventListener('keypress', handleKeyPress);
+  }, [currentScreen, showStimulus, currentTrial, startTime, experimentData]);
+
+  const finishExperiment = () => {
+    setCurrentScreen('results');
+    
+    const valid = experimentData.filter(t => t.reactionTime && t.correct !== undefined);
+    const correct = valid.filter(t => t.correct);
+    const cong = valid.filter(t => t.isCongruent);
+    const incong = valid.filter(t => !t.isCongruent);
+    
+    const avgRT = valid.reduce((s, t) => s + t.reactionTime, 0) / valid.length;
+    const acc = (correct.length / valid.length) * 100;
+    const fastest = Math.min(...valid.map(t => t.reactionTime));
+    const slowest = Math.max(...valid.map(t => t.reactionTime));
+    const congRT = cong.reduce((s, t) => s + t.reactionTime, 0) / cong.length;
+    const incongRT = incong.reduce((s, t) => s + t.reactionTime, 0) / incong.length;
+    
+    setAnalysis({
+      avgRT: avgRT.toFixed(0),
+      accuracy: acc.toFixed(1),
+      fastestRT: fastest,
+      slowestRT: slowest,
+      congruentRT: congRT.toFixed(0),
+      incongruentRT: incongRT.toFixed(0),
+      stroopEffect: (incongRT - congRT).toFixed(0),
+      totalTrials: experimentData.length,
+      completedTrials: valid.length
+    });
+  };
+
+  const downloadCSV = () => {
+    const h = ['Age','Gender','Location','Trial','Word','Color','Congruent','Response','CorrectKey','RT','Correct','Time'];
+    const r = experimentData.map(t => [
+      participantInfo.age, participantInfo.gender, participantInfo.location || 'NA',
+      t.trialNumber, t.word, t.color, t.isCongruent, t.userResponse || 'NONE',
+      t.correctKey, t.reactionTime || 'NA', t.correct ? 'TRUE' : 'FALSE', t.timestamp
+    ]);
+    
+    const csv = [h, ...r].map(row => row.join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'results_' + Date.now() + '.csv';
+    a.click();
+  };
+
+  if (currentScreen === 'welcome') {
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-indigo-900 via-purple-900 to-pink-900 p-8">
+        <div className="max-w-4xl mx-auto">
+          <div className="bg-white/10 backdrop-blur-lg rounded-2xl shadow-xl p-8 border border-white/20">
+            <div className="flex items-center gap-3 mb-6">
+              <Brain className="w-12 h-12 text-pink-400" />
+              <h1 className="text-4xl font-bold text-white">Cognitive Experiment Platform</h1>
+            </div>
+            
+            <p className="text-purple-200 text-lg mb-8">
+              AI-powered psychology experiments - millisecond-precise, web-based, accessible anywhere
+            </p>
+
+            <div className="grid md:grid-cols-2 gap-6 mb-8">
+              <div className="bg-white/5 p-6 rounded-xl border border-white/10">
+                <Globe className="w-8 h-8 text-blue-400 mb-3" />
+                <h3 className="font-semibold text-lg mb-2 text-white">Accessible Anywhere</h3>
+                <p className="text-purple-200">No specialized equipment needed</p>
+              </div>
+              
+              <div className="bg-white/5 p-6 rounded-xl border border-white/10">
+                <Users className="w-8 h-8 text-green-400 mb-3" />
+                <h3 className="font-semibold text-lg mb-2 text-white">Diverse Participants</h3>
+                <p className="text-purple-200">Reach larger, representative samples</p>
+              </div>
+              
+              <div className="bg-white/5 p-6 rounded-xl border border-white/10">
+                <Clock className="w-8 h-8 text-yellow-400 mb-3" />
+                <h3 className="font-semibold text-lg mb-2 text-white">Millisecond Precision</h3>
+                <p className="text-purple-200">Accurate timing via performance.now()</p>
+              </div>
+              
+              <div className="bg-white/5 p-6 rounded-xl border border-white/10">
+                <Sparkles className="w-8 h-8 text-pink-400 mb-3" />
+                <h3 className="font-semibold text-lg mb-2 text-white">AI-Powered</h3>
+                <p className="text-purple-200">Natural language to experiments</p>
+              </div>
+            </div>
+
+            <div className="bg-white/5 p-6 rounded-xl mb-6 border border-white/10">
+              <h2 className="text-xl font-semibold mb-4 text-white">Participant Info</h2>
+              <div className="grid md:grid-cols-3 gap-4">
+                <div>
+                  <label className="block text-sm font-medium mb-2 text-purple-200">Age *</label>
+                  <input
+                    type="number"
+                    value={participantInfo.age}
+                    onChange={(e) => setParticipantInfo({...participantInfo, age: e.target.value})}
+                    className="w-full px-4 py-2 bg-white/90 rounded-lg text-gray-800"
+                    placeholder="Age"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium mb-2 text-purple-200">Gender *</label>
+                  <select
+                    value={participantInfo.gender}
+                    onChange={(e) => setParticipantInfo({...participantInfo, gender: e.target.value})}
+                    className="w-full px-4 py-2 bg-white/90 rounded-lg text-gray-800"
+                  >
+                    <option value="">Select</option>
+                    <option value="male">Male</option>
+                    <option value="female">Female</option>
+                    <option value="other">Other</option>
+                    <option value="prefer-not-to-say">Prefer not to say</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-sm font-medium mb-2 text-purple-200">Location</label>
+                  <input
+                    type="text"
+                    value={participantInfo.location}
+                    onChange={(e) => setParticipantInfo({...participantInfo, location: e.target.value})}
+                    className="w-full px-4 py-2 bg-white/90 rounded-lg text-gray-800"
+                    placeholder="City, Country"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <button
+              onClick={startToInput}
+              className="w-full bg-gradient-to-r from-pink-500 to-purple-600 text-white font-semibold py-4 rounded-xl hover:from-pink-600 hover:to-purple-700 transition-all flex items-center justify-center gap-3"
+            >
+              <Play className="w-6 h-6" />
+              Continue to Design
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (currentScreen === 'input') {
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-indigo-900 via-purple-900 to-pink-900 p-8">
+        <div className="max-w-4xl mx-auto">
+          <div className="text-center mb-8">
+            <h1 className="text-4xl font-bold text-white mb-2">Design Your Experiment</h1>
+            <p className="text-xl text-purple-200">Describe in natural language</p>
+          </div>
+
+          <div className="bg-white/10 backdrop-blur-lg rounded-2xl p-8 border border-white/20">
+            <h2 className="text-2xl font-semibold text-white mb-4">Description</h2>
+            <p className="text-purple-200 mb-6">
+              Example: "Create 20 trials with red, blue, green words and 800ms display"
+            </p>
+            
+            <textarea
+              value={userInput}
+              onChange={(e) => setUserInput(e.target.value)}
+              className="w-full h-32 bg-white/90 rounded-xl p-4 text-gray-800 text-lg resize-none"
+              placeholder="Describe your experiment..."
+            />
+
+            {error && (
+              <div className="mt-4 p-4 bg-red-500/20 border border-red-400 rounded-lg flex gap-3">
+                <AlertCircle className="w-5 h-5 text-red-300" />
+                <p className="text-red-200">{error}</p>
+              </div>
+            )}
+
+            <div className="flex gap-4 mt-6">
+              <button
+                onClick={() => setCurrentScreen('welcome')}
+                className="flex-1 bg-white/10 text-white py-4 rounded-xl font-semibold hover:bg-white/20"
+              >
+                Back
+              </button>
+              <button
+                onClick={generateExperimentJSON}
+                disabled={!userInput.trim() || isGenerating}
+                className="flex-1 bg-gradient-to-r from-pink-500 to-purple-600 text-white py-4 rounded-xl font-semibold disabled:opacity-50 flex items-center justify-center gap-3"
+              >
+                {isGenerating ? (
+                  <>
+                    <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                    Generating...
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-5 h-5" />
+                    Generate
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (currentScreen === 'generated') {
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-indigo-900 via-purple-900 to-pink-900 p-8">
+        <div className="max-w-4xl mx-auto">
+          <div className="bg-white/10 backdrop-blur-lg rounded-2xl p-8 border border-white/20">
+            <div className="flex items-center gap-3 mb-6">
+              <FileJson className="w-8 h-8 text-green-400" />
+              <h2 className="text-3xl font-bold text-white">Generated Config</h2>
+            </div>
+
+            <div className="bg-black/40 rounded-xl p-6 mb-6 overflow-auto">
+              <pre className="text-green-300 text-sm font-mono">
+                {JSON.stringify(generatedJSON, null, 2)}
+              </pre>
+            </div>
+
+            <div className="bg-white/5 rounded-xl p-6 mb-6">
+              <h3 className="text-xl font-semibold text-white mb-3">Details</h3>
+              <div className="grid grid-cols-2 gap-4 text-purple-200">
+                <div><span className="font-semibold">Trials:</span> {generatedJSON.trials}</div>
+                <div><span className="font-semibold">Display:</span> {generatedJSON.displayTime}ms</div>
+                <div><span className="font-semibold">Words:</span> {generatedJSON.words.join(', ')}</div>
+                <div><span className="font-semibold">Colors:</span> {generatedJSON.colors.join(', ')}</div>
+              </div>
+            </div>
+
+            <div className="flex gap-4">
+              <button
+                onClick={() => setCurrentScreen('input')}
+                className="flex-1 bg-white/10 text-white py-4 rounded-xl font-semibold hover:bg-white/20"
+              >
+                Edit
+              </button>
+              <button
+                onClick={() => setCurrentScreen('instructions')}
+                className="flex-1 bg-gradient-to-r from-green-500 to-emerald-600 text-white py-4 rounded-xl font-semibold flex items-center justify-center gap-3"
+              >
+                <Play className="w-5 h-5" />
+                Continue
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (currentScreen === 'instructions') {
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-indigo-900 via-purple-900 to-pink-900 p-8 flex items-center justify-center">
+        <div className="max-w-2xl bg-white/10 backdrop-blur-lg rounded-2xl p-8 border border-white/20">
+          <h2 className="text-3xl font-bold mb-6 text-white">Instructions</h2>
+          
+          <div className="space-y-4 mb-8">
+            <p className="text-lg text-purple-100">Welcome to the Stroop Test!</p>
+            
+            <div className="bg-blue-500/20 p-4 rounded-lg border border-blue-400/30">
+              <p className="font-semibold mb-2 text-white">Your Task:</p>
+              <p className="text-purple-100">Press the key matching the <span className="font-bold">COLOR</span>, not the word.</p>
+              <div className="mt-3 space-y-2">
+                {Object.entries(generatedJSON.responseKeys).map(([c, k]) => (
+                  <div key={c} className="flex items-center gap-2">
+                    <span className="font-mono bg-white/20 px-3 py-1 rounded text-white font-bold">{k}</span>
+                    <span className="text-purple-100">- {c.toUpperCase()}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+            
+            <div className="bg-yellow-500/20 p-4 rounded-lg border border-yellow-400/30">
+              <p className="font-semibold mb-2 text-white">Important:</p>
+              <ul className="list-disc ml-6 space-y-1 text-purple-100">
+                <li>Keep fingers on response keys</li>
+                <li>Respond quickly but accurately</li>
+                <li>Focus on COLOR not word</li>
+                <li>{generatedJSON.trials} trials total</li>
+              </ul>
+            </div>
+          </div>
+
+          <button
+            onClick={beginTrials}
+            className="w-full bg-gradient-to-r from-pink-500 to-purple-600 text-white font-semibold py-4 rounded-xl"
+          >
+            Start
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (currentScreen === 'countdown') {
+    return (
+      <div className="min-h-screen bg-gray-900 flex items-center justify-center">
+        <div className="text-center">
+          <h2 className="text-white text-4xl mb-8">Get Ready...</h2>
+          <div className="text-9xl font-bold text-pink-400">{countdown}</div>
+          <p className="text-purple-300 text-xl mt-8">Press key for COLOR</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (currentScreen === 'experiment') {
+    return (
+      <div className="min-h-screen bg-gray-900 flex flex-col items-center justify-center">
+        <div className="absolute top-8 left-8 text-white text-xl">
+          Trial {currentTrial + 1} / {experimentData.length}
+        </div>
+
+        <div className="text-center">
+          {!showStimulus ? (
+            <div className="text-white text-6xl">+</div>
+          ) : (
+            <div className="text-9xl font-bold" style={{ color: trialData.color }}>
+              {trialData.word}
+            </div>
+          )}
+        </div>
+
+        <div className="absolute bottom-8 text-purple-300 text-lg">
+          {Object.entries(generatedJSON.responseKeys).map(([c, k]) => (
+            <span key={c} className="mx-3">
+              {c.toUpperCase()}: <span className="font-bold text-white">{k}</span>
+            </span>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  if (currentScreen === 'results') {
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-indigo-900 via-purple-900 to-pink-900 p-8">
+        <div className="max-w-6xl mx-auto">
+          <div className="text-center mb-8">
+            <h1 className="text-4xl font-bold text-white mb-2">Complete!</h1>
+            <p className="text-purple-200 text-xl">Data recorded and analyzed</p>
+          </div>
+
+          <div className="grid md:grid-cols-2 gap-6 mb-8">
+            <div className="bg-white/10 backdrop-blur-lg rounded-2xl p-6 border border-white/20">
+              <h2 className="text-2xl font-semibold text-white mb-4 flex items-center gap-2">
+                <BarChart3 className="w-6 h-6 text-pink-400" />
+                Performance
+              </h2>
+              <div className="space-y-4">
+                <div className="bg-white/5 rounded-xl p-4">
+                  <div className="text-purple-300 text-sm">Avg RT</div>
+                  <div className="text-white text-3xl font-bold">{analysis.avgRT}ms</div>
+                </div>
+                <div className="bg-white/5 rounded-xl p-4">
+                  <div className="text-purple-300 text-sm">Accuracy</div>
+                  <div className="text-white text-3xl font-bold">{analysis.accuracy}%</div>
+                </div>
+                <div className="grid grid-cols-2 gap-4">
+                  <div className="bg-white/5 rounded-xl p-4">
+                    <div className="text-purple-300 text-sm">Fastest</div>
+                    <div className="text-white text-xl font-bold">{analysis.fastestRT}ms</div>
+                  </div>
+                  <div className="bg-white/5 rounded-xl p-4">
+                    <div className="text-purple-300 text-sm">Slowest</div>
+                    <div className="text-white text-xl font-bold">{analysis.slowestRT}ms</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="bg-white/10 backdrop-blur-lg rounded-2xl p-6 border border-white/20">
+              <h2 className="text-2xl font-semibold text-white mb-4">Stroop Analysis</h2>
+              <div className="space-y-4">
+                <div className="bg-white/5 rounded-xl p-4">
+                  <div className="text-purple-300 text-sm">Congruent RT</div>
+                  <div className="text-white text-2xl font-bold">{analysis.congruentRT}ms</div>
+                  <div className="text-green-300 text-sm">(Match)</div>
+                </div>
+                <div className="bg-white/5 rounded-xl p-4">
+                  <div className="text-purple-300 text-sm">Incongruent RT</div>
+                  <div className="text-white text-2xl font-bold">{analysis.incongruentRT}ms</div>
+                  <div className="text-orange-300 text-sm">(Conflict)</div>
+                </div>
+                <div className="bg-gradient-to-r from-pink-500/20 to-purple-500/20 rounded-xl p-4 border border-pink-400/30">
+                  <div className="text-pink-300 text-sm">Interference Effect</div>
+                  <div className="text-white text-3xl font-bold">+{analysis.stroopEffect}ms</div>
+                  <div className="text-purple-200 text-sm mt-2">
+                    {parseFloat(analysis.stroopEffect) > 100 ? 'Strong' : 'Moderate'} interference
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-white/10 backdrop-blur-lg rounded-2xl p-8 border border-white/20 mb-8">
+            <h2 className="text-2xl font-semibold text-white mb-4">Insights</h2>
+            <div className="text-purple-100 space-y-3 text-lg">
+              <p>
+                Avg RT: <span className="font-bold text-pink-300">{analysis.avgRT}ms</span> with{' '}
+                <span className="font-bold text-pink-300">{analysis.accuracy}%</span> accuracy.
+              </p>
+              <p>
+                Stroop effect: <span className="font-bold text-pink-300">+{analysis.stroopEffect}ms</span>{' '}
+                slower for conflicting stimuli - normal cognitive pattern.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex gap-4">
+            <button
+              onClick={downloadCSV}
+              className="flex-1 bg-gradient-to-r from-green-500 to-emerald-600 text-white py-4 rounded-xl font-semibold flex items-center justify-center gap-3"
+            >
+              <Download className="w-5 h-5" />
+              Download CSV
+            </button>
+            <button
+              onClick={() => {
+                setCurrentScreen('welcome');
+                setUserInput('');
+                setGeneratedJSON(null);
+                setExperimentData([]);
+                setAnalysis(null);
+              }}
+              className="flex-1 bg-white/10 text-white py-4 rounded-xl font-semibold hover:bg-white/20"
+            >
+              New Experiment
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return null;
+}
